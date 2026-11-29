@@ -9,6 +9,14 @@ Native Expo / React Native client for the existing NearbyNow marketplace. It use
 3. The Firebase Web OAuth client ID has been configured in the app. You can override it with `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` from a local `.env` if the project changes.
 4. The Site has been made public so Android clients can reach the API. Account and order requests still require Firebase ID tokens verified by the backend.
 
+## Customer Google Maps setup
+
+Enable billing and **Maps SDK for Android** in the NearbyNow Google Cloud project. Create a dedicated key with Android application restrictions for `store.nearbynow.customer` and the SHA-1 of the certificate signing the installed app. Restrict the key to **Maps SDK for Android**. For Google Play releases, add the Play app-signing SHA-1 from Play Console.
+
+Set `GOOGLE_MAPS_ANDROID_API_KEY` as a sensitive variable in the customer project's EAS preview environment before building. Configure the production environment before building for Play. For local native development put the value in `.env.local`.
+
+In **Change location → Choose on Google Maps**, search or tap a spot and confirm to check for nearby shops. Enter the street address at checkout. For an order in transit, **View rider location** shows the most recent position the rider shared.
+
 ## Build and test
 
 - `npm ci`
