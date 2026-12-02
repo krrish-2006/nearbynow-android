@@ -1,9 +1,10 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {ActivityIndicator,Alert,BackHandler,Dimensions,Image,Keyboard,Linking,Modal,Platform,Pressable,SafeAreaView,ScrollView,StatusBar,StyleSheet,Text,TextInput,View} from 'react-native';
 import {MapPin,Search,ShoppingBasket,ChevronDown,ChevronLeft,Plus,Minus,X,Camera,Store,House,PackageOpen,ClipboardList,LogOut,Check,ArrowRight,ShieldCheck,UserRound,Carrot,Milk,Cookie,CupSoda,Wheat,SprayCan,Headphones,Shirt,Grid2X2,Snowflake} from 'lucide-react-native';
 import DeliveryAreaMap from './src/DeliveryAreaMap';
 import GoogleMap from './src/GoogleMap';
-import * as Location from 'expo-location';
+import AddressDetails, { type AddressDraft } from './src/AddressDetails';
+import { currentPoint, describePoint, validPin } from './src/deliveryLocation';
 import {User} from 'firebase/auth';
 import {login,logout,observeUser} from './src/auth';
 import {api,Address,Order,Product,money,photo} from './src/api';
@@ -44,7 +45,8 @@ export default function App(){
 function Shop({user}:{user:User}){
  const [page,setPage]=useState<Page>('home'),[previous,setPrevious]=useState<Page>('home'),[locationOpen,setLocationOpen]=useState(false),[place,setPlace]=useState<Address|null>(null),[cart,setCart]=useState<CartItem[]>([]),[loaded,setLoaded]=useState(false);
  const [query,setQuery]=useState(''),[category,setCategory]=useState(''),[products,setProducts]=useState<Product[]>([]),[more,setMore]=useState(false),[offset,setOffset]=useState(0),[loading,setLoading]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState<ProductDetails|null>(null),[related,setRelated]=useState<Product[]>([]),[available,setAvailable]=useState<boolean|null>(null),[orders,setOrders]=useState<Order[]>([]),[addresses,setAddresses]=useState<Address[]>([]),[refresh,setRefresh]=useState(0),[checkoutBusy,setCheckoutBusy]=useState(false),[requestKey,setRequestKey]=useState<string|null>(null);
- const [locationQuery,setLocationQuery]=useState(''),[suggestions,setSuggestions]=useState<{name:string;address:string;pin:string|null}[]>([]),[shops,setShops]=useState<{name:string;address:string;pin:string}[]>([]),[editing,setEditing]=useState<Address|null>(null),[locationBusy,setLocationBusy]=useState(false);
+ const [locationQuery,setLocationQuery]=useState(''),[suggestions,setSuggestions]=useState<{name:string;address:string;pin:string|null}[]>([]),[shops,setShops]=useState<{name:string;address:string;pin:string}[]>([]),[editing,setEditing]=useState<AddressDraft|null>(null),[locationBusy,setLocationBusy]=useState(false);
+ const locationRequest = useRef(0);
  const [mapOpen, setMapOpen] = useState(false);
  const [trackedOrderId, setTrackedOrderId] = useState<string | null>(null);
  const riderPosition = orders.find(order => order.id === trackedOrderId)?.position;
@@ -67,11 +69,13 @@ function Shop({user}:{user:User}){
    setCategory(next);
  };
  const closeLocation = () => {
+   locationRequest.current++;
+   setLocationBusy(false);
    setMapOpen(false);
    setLocationOpen(false);
    setEditing(null);
  };
- const back=()=>{if(mapOpen){setMapOpen(false);return true}if(locationOpen){closeLocation();return true}if(page==='product'){setPage(previous==='search'?'search':'home');return true}if(page==='home')return false;setPage(page==='cart'?previous:'home');return true};
+ const back=()=>{if(mapOpen){setMapOpen(false);return true}if(locationOpen){if(editing){locationRequest.current++;setEditing(null)}else closeLocation();return true}if(page==='product'){setPage(previous==='search'?'search':'home');return true}if(page==='home')return false;setPage(page==='cart'?previous:'home');return true};
  useEffect(()=>{const sub=BackHandler.addEventListener('hardwareBackPress',back);return()=>sub.remove()});
  const pin = place?.pin;
  const searching = page === 'search';
@@ -110,7 +114,7 @@ function Shop({user}:{user:User}){
    setLocationOpen(true);
  };
  const changePlace = (next: Address) => {
-   if (next.pin !== place?.pin) setCart([]);
+   if (next.pin !== place?.pin) { setCart([]); setProducts([]); setMore(false); setLoading(true); }
    if (next.pin !== place?.pin || next.address !== place?.address) setRequestKey(null);
    setPlace(next);
    closeLocation();
@@ -143,8 +147,27 @@ function Shop({user}:{user:User}){
      setCheckoutBusy(false);
    }
  };
- const detect=async()=>{setLocationBusy(true);try{const permission=await Location.requestForegroundPermissionsAsync();if(!permission.granted)throw Error('Allow location permission in Android settings, or search for an address.');const pos=await Location.getCurrentPositionAsync({accuracy:Location.Accuracy.Balanced});const coords={lat:pos.coords.latitude,lng:pos.coords.longitude};const r=await api<{suggestion:{pin:string;shop:string}|null}>('locate?'+new URLSearchParams({lat:String(coords.lat),lng:String(coords.lng)}));if(r.suggestion)changePlace({label:'Current location',address:'',pin:r.suggestion.pin,coordinates:coords});else Alert.alert('Outside delivery area','No participating shop is within 3 km. Search for another delivery address.')}catch(e:any){Alert.alert('Location unavailable',e.message)}finally{setLocationBusy(false)}};
- const saveAddress=async()=>{if(!editing?.label?.trim()||!editing.address?.trim()||!/^\d{6}$/.test(editing.pin)){Alert.alert('Check address','Enter a label, full address, and six-digit PIN code.');return}try{const r=await api<{id:string}>('addresses',editing);const saved={...editing,id:r.id};setRefresh(v=>v+1);changePlace(saved)}catch(e:any){Alert.alert('Could not save address',e.message)}};
+ const detect = async () => {
+   const request = ++locationRequest.current;
+   setLocationBusy(true);
+   Keyboard.dismiss();
+   try {
+     const coordinates = await currentPoint();
+     if (request !== locationRequest.current) return;
+     const details = await describePoint(coordinates);
+     if (request === locationRequest.current) setEditing({ ...details, label: 'Current location', coordinates });
+   } catch (e) {
+     if (request === locationRequest.current) Alert.alert('Location unavailable', e instanceof Error ? e.message : 'Try again or enter an address.');
+   } finally {
+     if (request === locationRequest.current) setLocationBusy(false);
+   }
+ };
+ const confirmAddress = async (next: Address, save: boolean) => {
+   const request = locationRequest.current;
+   const saved = save ? await api<{id: string}>('addresses', next) : null;
+   if (request !== locationRequest.current) return;
+   changePlace(saved ? { ...next, id: saved.id } : next);
+ };
  const shelfLife = typeof selected?.shelf_life === 'string' ? selected.shelf_life.trim() : '';
  const pageTitles = {
    search: 'Search', product: 'Product details', cart: 'My Cart', account: 'My Account',
@@ -190,7 +213,7 @@ function Shop({user}:{user:User}){
         onPress={() => { setQuery(''); setOffset(0); navigate('search'); }}
         style={({ pressed }) => [s.homeSearch, pressed && s.pressed]}
       >
-        <Search size={21} color="#d8e8d8" />
+        <Search size={21} color={green} />
         <Txt style={s.homeSearchText} lines={1}>Search products or shops</Txt>
       </Pressable>
       <ScrollView
@@ -235,8 +258,17 @@ function Shop({user}:{user:User}){
     <ScrollView style={s.screenScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={s.homeContent}>
       {!category && (
         <View style={s.hero}>
-          <Txt style={s.heroTitle}>Your local shops,{'\n'}one doorstep.</Txt>
-          <View style={s.heroIcon}><Store color="#e4f2d8" size={35} strokeWidth={1.6} /></View>
+          <View style={s.marketHeading}><Store color={green} size={27}/><Txt style={s.heroTitle}>The neighbourhood market</Txt></View>
+          <View style={s.marketTiles}>
+            {categories.filter(([name]) => ['Produce','Pantry','Household','Personal care'].includes(name)).map(([name, Icon], index) => {
+              const image = photo(products.find(p => p.category === name && p.photo)?.photo ?? null);
+              return <Pressable key={name} accessibilityRole="button" onPress={() => selectCategory(name)}
+                style={[s.marketTile,{backgroundColor:['#fff1c9','#fbe3d5','#dcebd9','#efe4f6'][index]}]}>
+                {image ? <Image source={{uri:image}} style={s.marketPhoto} resizeMode="contain"/> : <Icon size={31} color={green} strokeWidth={1.6}/>}
+                <Txt style={s.marketLabel}>{name}</Txt>
+              </Pressable>;
+            })}
+          </View>
         </View>
       )}
       <Txt style={s.h2}>{category || 'Around you'}</Txt>
@@ -244,8 +276,8 @@ function Shop({user}:{user:User}){
         ? <Empty icon={<MapPin size={35} color={green} />} title="What’s available near you?" detail="Choose a delivery address to browse nearby shops." action="Set location" onPress={() => setLocationOpen(true)} />
         : error
           ? <Empty icon={<PackageOpen color={green} />} title="Couldn’t load products" detail={error} action="Retry" onPress={() => setRefresh(v => v + 1)} />
-          : !loading && products.length === 0 && category
-            ? <Empty icon={<PackageOpen size={30} color={green} />} title="Nothing in stock here yet" detail={`There are no ${category.toLowerCase()} items available near your address right now.`} action="See all products" onPress={() => selectCategory('')} />
+          : !loading && products.length === 0
+            ? <Empty icon={<PackageOpen size={30} color={green} />} title="Nothing in stock here yet" detail={category ? `There are no ${category.toLowerCase()} items here right now.` : 'No products are available for this PIN code yet.'} action={category ? 'See all products' : 'Change location'} onPress={() => category ? selectCategory('') : setLocationOpen(true)} />
             : <View style={s.grid}>{products.map(item)}{loading && <ActivityIndicator color={green} />}</View>}
       {more && <Button onPress={() => setOffset(v => v + 48)}>Load more</Button>}
     </ScrollView>
@@ -327,7 +359,7 @@ function Shop({user}:{user:User}){
  {page==='cart'&&<><ScrollView style={s.screenScroll} contentContainerStyle={s.content}>{!cart.length?<Empty icon={<ShoppingBasket size={40} color={green}/>} title="Your cart is empty" detail="Add something from a nearby shop." action="Browse products" onPress={()=>navigate('home')}/>:<><View style={s.card}><Txt style={{fontWeight:'800'}}>◷  Delivery from {cart[0].shop}</Txt><Txt style={s.small}>{units} items · {available===null?'Checking rider availability…':available?'Rider available nearby':'No rider available right now'}</Txt>{cart.map(p=><View key={p.id} style={s.cartRow}>{photo(p.photo)?<Image source={{uri:photo(p.photo)!}} style={s.cartPhoto} resizeMode="contain"/>:<Camera color={muted}/>}<View style={{flex:1}}><Txt style={{fontWeight:'700'}} lines={2}>{p.name}</Txt><Txt style={s.small}>{p.unit}</Txt><Txt style={{fontWeight:'800'}}>{money(p.price)}</Txt></View>{qty(p)}</View>)}</View><View style={s.card}><Txt style={s.h2}>Bill details</Txt><View style={s.bill}><Txt>Items total</Txt><Txt>{money(total)}</Txt></View><View style={s.bill}><Txt>Delivery charge</Txt><Txt>{money(0)}</Txt></View><View style={s.bill}><Txt style={{fontWeight:'800'}}>Grand total</Txt><Txt style={{fontWeight:'800'}}>{money(total)}</Txt></View></View><View style={s.card}><Txt style={{fontWeight:'800'}}>Cancellation policy</Txt><Txt style={s.small}>Orders can be cancelled before the shop accepts them.</Txt></View></>}</ScrollView>{cart.length>0&&<View style={s.cartBottom}><Pressable style={s.bill} onPress={()=>setLocationOpen(true)}><MapPin size={21} color={green}/><View style={{flex:1,marginHorizontal:8}}><Txt style={{fontWeight:'700'}}>Delivering to {place?.label||'your address'}</Txt><Txt style={s.small} lines={1}>{deliveryAddress || 'Choose a full delivery address'}</Txt></View><Txt style={{color:green,fontWeight:'700'}}>Change</Txt></Pressable><Button disabled={checkoutBusy||Boolean(deliveryAddress&&available!==true)} onPress={placeOrder} style={{marginTop:8}}>{checkoutBusy?'Placing order…':!deliveryAddress?'Add delivery address':available===null?'Checking rider availability…':available?'Place order · '+money(total):'Currently Unavailable Due To High Demand'}</Button></View>}</>}
  {page==='account'&&<ScrollView contentContainerStyle={s.content}><View style={s.card}><Txt style={s.h2}>My account</Txt><Txt style={s.small}>{user.email}</Txt></View>{[['My Addresses','addresses',MapPin],['My Orders','orders',ClipboardList],['Account privacy','privacy',ShieldCheck]].map(([label,p,Icon]:any)=><Pressable key={p} style={s.menuRow} onPress={()=>navigate(p)}><Icon size={21} color={green}/><Txt style={{flex:1,marginLeft:13}}>{label}</Txt><ArrowRight size={18} color={muted}/></Pressable>)}<Pressable style={s.menuRow} onPress={async()=>{await logout();setPage('home')}}><LogOut color={green}/><Txt style={{marginLeft:13}}>Logout</Txt></Pressable></ScrollView>}
  {page==='orders'&&<ScrollView style={s.screenScroll} contentContainerStyle={s.content}>{!!error&&<Txt style={{color:'#a62727'}}>{error}</Txt>}{orders.length?orders.map(o=><View key={o.id} style={s.card}><View style={s.bill}><Check color={green}/><View style={{flex:1,marginHorizontal:10}}><Txt style={{fontWeight:'800',fontSize:17}}>{o.status==='delivered'?'Order arrived':o.status[0].toUpperCase()+o.status.slice(1)}</Txt><Txt style={s.small}>{money(o.total)} · {new Date(o.created).toLocaleString('en-IN')}</Txt></View></View><Txt style={{marginTop:10}}>{o.shop}</Txt><ScrollView horizontal style={{marginTop:12}}>{o.lines.map(l=><View key={l.id} style={s.orderItem}>{photo(l.photo)?<Image source={{uri:photo(l.photo)!}} style={s.cartPhoto} resizeMode="contain"/>:<Camera color={muted}/>}<Txt style={s.small} lines={2}>{l.qty} × {l.name}</Txt></View>)}</ScrollView><Txt style={s.small}>Deliver to · {o.address}, {o.pin}</Txt>{o.position&&<Pressable onPress={()=>Platform.OS==='android' ? setTrackedOrderId(o.id) : Linking.openURL('https://www.google.com/maps/search/?api=1&query='+o.position!.lat+','+o.position!.lng)}><Txt style={{color:green,marginTop:8}}>View rider location</Txt></Pressable>}{o.status==='placed'&&<Button style={{marginTop:15}} onPress={()=>Alert.alert('Cancel order?','This order has not yet been accepted by the shop.',[{text:'Keep order'},{text:'Cancel order',style:'destructive',onPress:async()=>{try{await api('transition',{id:o.id,to:'cancelled'});setRefresh(v=>v+1)}catch(e:any){Alert.alert('Could not cancel',e.message)}}}])}>Cancel order</Button>}</View>):<Empty icon={<PackageOpen size={40} color={green}/>} title="No orders yet" detail="Your orders will appear here after checkout." action="Browse products" onPress={()=>navigate('home')}/>}</ScrollView>}
- {page==='addresses'&&<ScrollView contentContainerStyle={s.content}><Button onPress={()=>{setEditing({label:'Home',address:'',pin:''});setLocationOpen(true)}}>+ Add new address</Button>{addresses.map(a=><Pressable key={a.id} style={s.menuRow} onPress={()=>changePlace(a)}><House color={green}/><View style={{flex:1,marginLeft:12}}><Txt style={{fontWeight:'700'}}>{a.label}</Txt><Txt style={s.small}>{a.address} · {a.pin}</Txt></View><IconButton onPress={()=>{setEditing(a);setLocationOpen(true)}}><Txt style={{color:green}}>Edit</Txt></IconButton></Pressable>)}</ScrollView>}
+ {page==='addresses'&&<ScrollView contentContainerStyle={s.content}><Button onPress={addDeliveryAddress}>+ Add new address</Button>{addresses.map(a=><Pressable key={a.id} style={s.menuRow} onPress={()=>changePlace(a)}><House color={green}/><View style={{flex:1,marginLeft:12}}><Txt style={{fontWeight:'700'}}>{a.label}</Txt><Txt style={s.small}>{a.address} · {a.pin}</Txt></View><IconButton onPress={()=>{setEditing(a);setLocationOpen(true)}}><Txt style={{color:green}}>Edit</Txt></IconButton></Pressable>)}</ScrollView>}
  {page==='privacy'&&<View style={s.content}><Txt style={s.h2}>Your information on NearbyNow</Txt><Txt>Your saved addresses and order history are linked to your signed-in account. Shops see orders placed with them; assigned riders see delivery details needed to complete a delivery.</Txt><Button style={{marginTop:24}} onPress={()=>navigate('addresses')}>Manage saved addresses</Button></View>}
   {mainTabs.some(tab => tab.page === page) && (
     <View style={s.bottomNav}>
@@ -364,22 +396,75 @@ function Shop({user}:{user:User}){
      </> : <View style={s.content}><Txt>Location sharing has ended for this order.</Txt></View>}
    </SafeAreaView>
  </Modal>}
- <Modal visible={locationOpen} animationType="slide" onRequestClose={mapOpen ? () => setMapOpen(false) : closeLocation}><SafeAreaView style={s.modalRoot}>
-   <View style={s.header}><Txt style={s.h2}>{mapOpen ? 'Choose delivery area' : 'Change location'}</Txt>
-     <Pressable accessibilityRole="button" accessibilityLabel={mapOpen ? 'Back to address search' : 'Close address picker'}
-       style={{padding: 10}} onPress={mapOpen ? () => setMapOpen(false) : closeLocation}><X color={dark}/></Pressable>
+ <Modal visible={locationOpen} transparent animationType="slide" onRequestClose={() => { back(); }}>
+   <View style={s.locationBackdrop}>
+     {!mapOpen && !editing && <Pressable accessibilityLabel="Close delivery locations" accessibilityRole="button" onPress={closeLocation} style={s.dismissSheet}/>}
+     <SafeAreaView style={[s.locationSurface, (mapOpen || editing) && s.fullLocation]}>
+       <View style={s.locationHeader}>
+         {(editing || mapOpen) && <Pressable accessibilityLabel="Back to delivery locations" accessibilityRole="button"
+           onPress={back} style={s.locationClose}><ChevronLeft color={dark} size={24}/></Pressable>}
+         <Txt style={s.locationHeading}>{mapOpen ? 'Pin your location' : editing ? editing.id ? 'Edit address' : 'Add address details' : 'Delivery location'}</Txt>
+         {!editing && !mapOpen && <Pressable accessibilityLabel="Close delivery locations" accessibilityRole="button"
+           onPress={closeLocation} style={s.locationClose}><X color={dark} size={20}/></Pressable>}
+       </View>
+       {mapOpen ? <DeliveryAreaMap initialPoint={place?.coordinates} onUse={(coordinates, details) => {
+         setMapOpen(false);
+         setEditing({ ...details, label: 'Pinned address', coordinates });
+       }}/> : editing ? <AddressDetails draft={editing} onConfirm={confirmAddress}/> : (
+         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.locationBody}>
+           <View style={s.locationSearch}>
+             <Search size={21} color={green}/>
+             <TextInput accessibilityLabel="Search for a delivery address" style={s.locationInput}
+               placeholder="Search area, street or PIN code" placeholderTextColor={muted} value={locationQuery}
+               onChangeText={value => { setSuggestions([]); setShops([]); setLocationQuery(value); }}/>
+           </View>
+           <View style={s.locationCard}>
+             <Pressable accessibilityRole="button" disabled={locationBusy} style={s.locationAction} onPress={detect}>
+               <MapPin size={22} color={green}/><Txt style={s.locationActionText}>{locationBusy ? 'Finding your location…' : 'Use current location'}</Txt>
+               {locationBusy && <ActivityIndicator color={green}/>}
+             </Pressable>
+             <Pressable accessibilityRole="button" disabled={locationBusy} style={s.locationAction} onPress={addDeliveryAddress}>
+               <Plus size={22} color={green}/><Txt style={s.locationActionText}>Add new address</Txt><ArrowRight size={17} color={muted}/>
+             </Pressable>
+             {Platform.OS === 'android' && <Pressable accessibilityRole="button" disabled={locationBusy} style={s.locationAction}
+               onPress={() => { Keyboard.dismiss(); setMapOpen(true); }}>
+               <MapPin size={22} color={green}/><Txt style={s.locationActionText}>Choose on Google Maps</Txt><ArrowRight size={17} color={muted}/>
+             </Pressable>}
+           </View>
+           {(suggestions.length > 0 || shops.length > 0 || validPin.test(locationQuery.trim())) && <View style={s.locationCard}>
+             {suggestions.map(a => <Pressable disabled={locationBusy} accessibilityRole="button" key={a.address} style={s.locationAction}
+               onPress={() => setEditing({label:'Home',address:a.address,pin:a.pin || ''})}>
+               <MapPin size={19} color={green}/><View style={s.locationText}><Txt style={{fontWeight:'700'}}>{a.name}</Txt><Txt style={s.small}>{a.address}</Txt></View>
+             </Pressable>)}
+             {shops.map((a,i) => <Pressable disabled={locationBusy} accessibilityRole="button" key={a.name+i} style={s.locationAction}
+               onPress={() => changePlace({label:a.name+' area',address:'',pin:a.pin})}>
+               <Store size={19} color={green}/><Txt style={s.locationActionText}>{a.address} · {a.pin}</Txt>
+             </Pressable>)}
+             {validPin.test(locationQuery.trim()) && <Pressable disabled={locationBusy} accessibilityRole="button" style={s.locationAction}
+               onPress={() => changePlace({label:'Delivery area',address:'',pin:locationQuery.trim()})}>
+               <MapPin size={19} color={green}/><Txt style={s.locationActionText}>Browse PIN {locationQuery.trim()}</Txt>
+             </Pressable>}
+           </View>}
+           <Txt style={s.savedHeading}>Saved addresses</Txt>
+           {addresses.length === 0 && <Txt style={s.small}>Add an address to use it again later.</Txt>}
+           {addresses.map(a => <View key={a.id} style={[s.locationCard,s.savedCard]}>
+             <Pressable accessibilityRole="button" disabled={locationBusy} style={s.savedAddress}
+               onPress={() => changePlace(a)}>
+               <House size={22} color={green}/><View style={s.locationText}><Txt style={{fontWeight:'800'}}>{a.label}</Txt><Txt style={s.small}>{a.address} · {a.pin}</Txt></View>
+               {a.id === place?.id && <Check size={18} color={green}/>}
+             </Pressable>
+             <Pressable accessibilityRole="button" accessibilityLabel={'Edit '+a.label} disabled={locationBusy}
+               style={s.locationClose} onPress={() => setEditing(a)}><Txt style={{fontWeight:'700'}}>Edit</Txt></Pressable>
+           </View>)}
+         </ScrollView>
+       )}
+     </SafeAreaView>
    </View>
-   {mapOpen ? <DeliveryAreaMap initialPoint={place?.coordinates}
-       onUse={(coordinates, pin) => changePlace({label: 'Pinned area', address: '', pin, coordinates})} /> : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}><Button disabled={locationBusy} onPress={detect}>{locationBusy?'Detecting…':'◎  Detect my location'}</Button>
-     {Platform.OS === 'android' && !editing && <Pressable accessibilityRole="button"
-       style={s.menuRow} onPress={() => { Keyboard.dismiss(); setMapOpen(true); }}>
-       <MapPin color={green}/><Txt style={{marginLeft:12,fontWeight:'700'}}>Choose on Google Maps</Txt>
-     </Pressable>}
-     <TextInput style={[s.searchBar,{marginTop:18}]} placeholder="Search delivery location" value={locationQuery} onChangeText={value => { setSuggestions([]); setShops([]); setLocationQuery(value); }}/>{locationQuery.length>=3&&<>{suggestions.map((a,i)=><Pressable key={a.address+i} style={s.menuRow} onPress={()=>setEditing({label:'Home',address:a.address,pin:a.pin||''})}><MapPin color={green}/><View style={{flex:1,marginLeft:12}}><Txt style={{fontWeight:'700'}}>{a.name}</Txt><Txt style={s.small}>{a.address}</Txt></View></Pressable>)}{shops.map((a,i)=><Pressable key={a.name+i} style={s.menuRow} onPress={()=>changePlace({label:a.name+' area',address:'',pin:a.pin})}><Store color={green}/><Txt style={{marginLeft:12}}>{a.address} · {a.pin}</Txt></Pressable>)}{/^[1-9]\d{5}$/.test(locationQuery)&&<Button onPress={()=>changePlace({label:'Delivery area',address:'',pin:locationQuery})}>Use {locationQuery}</Button>}</>}{editing&&<View style={[s.card,{marginTop:18}]}><Txt style={s.h2}>{editing.id?'Edit address':'Confirm address'}</Txt><TextInput style={s.addressInput} placeholder="Label (Home or Work)" value={editing.label} onChangeText={v=>setEditing({...editing,label:v})}/><TextInput style={s.addressInput} placeholder="Flat, street, landmark and city" value={editing.address} onChangeText={v=>setEditing({...editing,address:v})}/><TextInput style={s.addressInput} placeholder="Six-digit PIN code" keyboardType="number-pad" maxLength={6} value={editing.pin} onChangeText={v=>setEditing({...editing,pin:v})}/><Button onPress={saveAddress}>Save address</Button>{editing.address&&/^[1-9]\d{5}$/.test(editing.pin)&&<Pressable onPress={()=>changePlace(editing)} style={{padding:15,alignItems:'center'}}><Txt style={{color:green}}>Use without saving</Txt></Pressable>}</View>}<Txt style={[s.h2,{marginTop:25}]}>Your saved addresses</Txt>{!editing&&<Pressable accessibilityRole="button" onPress={addDeliveryAddress} style={s.menuRow}><Plus size={20} color={green}/><Txt style={{marginLeft:12,fontWeight:'700'}}>Add new address</Txt></Pressable>}{addresses.map(a=><Pressable key={a.id} style={s.menuRow} onPress={()=>changePlace(a)}><House color={green}/><View style={{flex:1,marginLeft:12}}><Txt style={{fontWeight:'700'}}>{a.label}</Txt><Txt style={s.small}>{a.address} · {a.pin}</Txt></View><IconButton onPress={()=>setEditing(a)}><Txt style={{color:green}}>Edit</Txt></IconButton></Pressable>)}</ScrollView>}</SafeAreaView></Modal>
+ </Modal>
  </SafeAreaView>
 }
 const s=StyleSheet.create({root:{flex:1,backgroundColor:'white',paddingTop:Platform.OS==='android'?(StatusBar.currentHeight??0):0},modalRoot:{flex:1,backgroundColor:'white'},center:{flex:1,justifyContent:'center',alignItems:'center',gap:12},auth:{flex:1,backgroundColor:bg,alignItems:'center',justifyContent:'center',padding:24},authBox:{padding:28,borderRadius:18,backgroundColor:'white',width:'100%',borderWidth:1,borderColor:line},logo:{flexDirection:'row',alignItems:'center',gap:7},brand:{fontSize:23,fontWeight:'900',color:dark,letterSpacing:-1},title:{fontSize:25,fontWeight:'800',color:dark,marginVertical:12},text:{fontSize:15,color:dark},small:{color:muted,fontSize:12,marginTop:3},h2:{fontSize:21,fontWeight:'800',color:dark,marginVertical:12},button:{backgroundColor:green,borderRadius:10,paddingVertical:14,paddingHorizontal:18,alignItems:'center'},google:{borderWidth:1,borderColor:line,borderRadius:10,padding:15,flexDirection:'row',justifyContent:'center',alignItems:'center',gap:12},header:{minHeight:61,borderBottomWidth:1,borderColor:line,paddingHorizontal:17,flexDirection:'row',alignItems:'center',justifyContent:'space-between',backgroundColor:'white'},badge:{position:'absolute',right:0,top:0,backgroundColor:green,borderRadius:20,minWidth:16,minHeight:16,paddingHorizontal:2,alignItems:'center',justifyContent:'center'},content:{padding:18,paddingBottom:35},searchBar:{borderWidth:1,borderColor:line,borderRadius:12,minHeight:49,paddingHorizontal:14,flexDirection:'row',alignItems:'center',backgroundColor:'#f8faf7'},searchInput:{flex:1,fontSize:16,color:dark,marginLeft:10},
- storefrontHeader: {paddingHorizontal:18,paddingTop:8,backgroundColor:'#f5f8f3',borderBottomWidth:1,borderColor:line},
+ storefrontHeader: {paddingHorizontal:18,paddingTop:8,backgroundColor:'#e4f0db',borderBottomWidth:1,borderColor:'#cfdec7'},
  storefrontTopRow: {flexDirection:'row',justifyContent:'space-between',alignItems:'center',minHeight:46},
  brandAccent: {color:'#63874f'},
  profileButton: {width:44,height:44,borderRadius:22,borderWidth:1,borderColor:'#d9e4d8',backgroundColor:'white',alignItems:'center',justifyContent:'center'},
@@ -388,15 +473,35 @@ const s=StyleSheet.create({root:{flex:1,backgroundColor:'white',paddingTop:Platf
  locationText: {flex:1,minWidth:0},
  locationCaption: {fontSize:12,fontWeight:'600',color:muted},
  locationAddress: {fontSize:16,fontWeight:'800',marginTop:1},
- homeSearch: {flexDirection:'row',alignItems:'center',gap:12,minHeight:50,paddingHorizontal:14,borderRadius:13,backgroundColor:'#213f33'},
- homeSearchText: {color:'#f0f5ef',fontSize:15,flexShrink:1},
+ homeSearch: {flexDirection:'row',alignItems:'center',gap:12,minHeight:50,paddingHorizontal:14,borderRadius:13,backgroundColor:'white'},
+ homeSearchText: {color:dark,fontSize:15,flexShrink:1},
  pageTitle: {flex:1,marginLeft:14,fontWeight:'800',fontSize:19},
  badgeText: {color:'white',fontSize:10,fontWeight:'700'},
  screenScroll: {flex:1},
  homeContent: {paddingHorizontal:18,paddingTop:13,paddingBottom:24},
- hero: {backgroundColor:'#154a38',borderRadius:17,paddingHorizontal:17,paddingVertical:16,flexDirection:'row',alignItems:'center',gap:12,marginBottom:6},
- heroTitle: {color:'white',fontSize:22,fontWeight:'800',lineHeight:28,flex:1},
- heroIcon: {width:60,height:60,borderRadius:18,backgroundColor:'#275842',alignItems:'center',justifyContent:'center'},
+ hero: {backgroundColor:'#e4f0db',borderRadius:20,padding:12,gap:12,marginBottom:10},
+ heroTitle: {color:dark,fontSize:19,fontWeight:'800',flex:1},
+ marketHeading: {flexDirection:'row',alignItems:'center',gap:9,paddingHorizontal:3},
+ marketTiles: {flexDirection:'row',flexWrap:'wrap',gap:8},
+ marketTile: {flexBasis:'44%',flexGrow:1,borderRadius:13,minHeight:86,padding:9,alignItems:'center',justifyContent:'center',gap:6},
+ marketPhoto: {width:42,height:42,borderRadius:6},
+ marketLabel: {fontSize:13,fontWeight:'800',textAlign:'center'},
+ locationBackdrop: {flex:1,justifyContent:'flex-end',backgroundColor:'#10292192'},
+ dismissSheet: {flex:1},
+ locationSurface: {height:'84%',backgroundColor:'#f0f4ed',borderTopLeftRadius:25,borderTopRightRadius:25,overflow:'hidden'},
+ fullLocation: {height:'100%',borderTopLeftRadius:0,borderTopRightRadius:0,paddingTop:Platform.OS==='android' ? StatusBar.currentHeight ?? 0 : 0},
+ locationHeader: {minHeight:60,paddingHorizontal:16,flexDirection:'row',alignItems:'center',gap:10,borderBottomWidth:1,borderColor:line,backgroundColor:'#fff'},
+ locationHeading: {flex:1,fontWeight:'800',fontSize:21},
+ locationClose: {minWidth:44,minHeight:44,alignItems:'center',justifyContent:'center'},
+ locationBody: {padding:16,gap:12},
+ locationSearch: {flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:12,minHeight:50,borderRadius:14,backgroundColor:'white',borderWidth:1,borderColor:line},
+ locationInput: {flex:1,color:dark,fontSize:16,minHeight:46},
+ locationCard: {backgroundColor:'white',borderRadius:15,borderWidth:1,borderColor:line,overflow:'hidden'},
+ locationAction: {flexDirection:'row',alignItems:'center',gap:10,minHeight:52,paddingHorizontal:13,paddingVertical:8,borderBottomWidth:StyleSheet.hairlineWidth,borderColor:line},
+ locationActionText: {flex:1,fontWeight:'700'},
+ savedHeading: {fontSize:16,fontWeight:'800',marginTop:5},
+ savedCard: {flexDirection:'row',alignItems:'center',paddingRight:5},
+ savedAddress: {flex:1,flexDirection:'row',alignItems:'center',gap:10,minHeight:70,padding:12},
  categoryStrip: {flexGrow:0,marginHorizontal:-18,marginTop:8},
  categories: {paddingHorizontal:12},
  category: {minWidth:62,alignItems:'center',justifyContent:'center',gap:3,paddingHorizontal:9,paddingTop:3,paddingBottom:7,borderBottomWidth:3,borderBottomColor:'transparent'},

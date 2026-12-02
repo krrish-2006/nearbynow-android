@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import * as Location from 'expo-location';
+import { currentPoint, describePoint } from './deliveryLocation';
 import GoogleMap, { type MapPoint } from './GoogleMap';
 import { api } from './api';
 
 type Props = {
   initialPoint?: MapPoint;
-  onUse: (point: MapPoint, pin: string) => void;
+  onUse: (point: MapPoint, details: Awaited<ReturnType<typeof describePoint>>) => void;
 };
 
 export default function DeliveryAreaMap({ initialPoint, onUse }: Props) {
   const [query, setQuery] = useState('');
-  const [matches, setMatches] = useState<{ address: string; coordinates: MapPoint }[]>([]);
+  const [matches, setMatches] = useState<{ address: string; pin?: string; coordinates: MapPoint }[]>([]);
   const [searchStatus, setSearchStatus] = useState('');
   const [point, setPoint] = useState(initialPoint);
+  const [searchPick, setSearchPick] = useState<{ address: string; pin?: string }>();
   const [focusPoint, setFocusPoint] = useState<MapPoint>();
   const [busy, setBusy] = useState<'gps' | 'area'>();
   const [error, setError] = useState('');
@@ -50,6 +51,7 @@ export default function DeliveryAreaMap({ initialPoint, onUse }: Props) {
     Keyboard.dismiss();
     changeQuery('');
     request.current++;
+    setSearchPick(undefined);
     setPoint(next);
     setBusy(undefined);
     setError('');
@@ -62,12 +64,9 @@ export default function DeliveryAreaMap({ initialPoint, onUse }: Props) {
     setBusy('gps');
     setError('');
     try {
-      const { granted } = await Location.requestForegroundPermissionsAsync();
+      const next = await currentPoint();
       if (id !== request.current) return;
-      if (!granted) throw new Error('Tap the map to choose your delivery area.');
-      const { coords } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      if (id !== request.current) return;
-      const next = { lat: coords.latitude, lng: coords.longitude };
+      setSearchPick(undefined);
       setPoint(next);
       setFocusPoint(next);
     } catch (e) {
@@ -83,12 +82,9 @@ export default function DeliveryAreaMap({ initialPoint, onUse }: Props) {
     setBusy('area');
     setError('');
     try {
-      const result = await api<{ suggestion: { pin: string } | null }>(
-        'locate?' + new URLSearchParams({ lat: String(point.lat), lng: String(point.lng) })
-      );
+      const details = await describePoint(point);
       if (id !== request.current) return;
-      if (!result.suggestion) throw new Error('No participating shop within 3 km. Try another point.');
-      onUse(point, result.suggestion.pin);
+      onUse(point, { ...details, address: details.address || searchPick?.address || '', pin: details.pin || searchPick?.pin || '' });
     } catch (e) {
       if (id === request.current) setError(e instanceof Error ? e.message : 'Could not check delivery here.');
     } finally {
@@ -98,11 +94,12 @@ export default function DeliveryAreaMap({ initialPoint, onUse }: Props) {
 
   return <>
     <View style={styles.search}>
-      <TextInput accessibilityLabel="Search for an area or landmark" placeholder="Search for an area or landmark"
+      <TextInput accessibilityLabel="Search for an area or landmark" placeholder="Search for an area or landmark" placeholderTextColor="#65756c"
         value={query} onChangeText={changeQuery} style={styles.input} autoCorrect={false}/>
       {matches.map(match => (
         <Pressable accessibilityRole="button" key={match.address} style={styles.result} onPress={() => {
           pick(match.coordinates);
+          setSearchPick(match);
           setFocusPoint(match.coordinates);
         }}><Text numberOfLines={2}>{match.address}</Text></Pressable>
       ))}
@@ -119,7 +116,7 @@ export default function DeliveryAreaMap({ initialPoint, onUse }: Props) {
       </Pressable>
       <Pressable accessibilityRole="button" disabled={!point || !!busy} onPress={confirm}
         style={[styles.confirm, (!point || !!busy) && { opacity: 0.5 }]}>
-        <Text style={styles.confirmText}>{busy === 'area' ? 'Checking nearby shops…' : 'Use this delivery area'}</Text>
+        <Text style={styles.confirmText}>{busy === 'area' ? 'Finding address details…' : 'Confirm pin'}</Text>
       </Pressable>
     </View>
   </>;
