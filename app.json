@@ -3,12 +3,13 @@
     "name": "NearbyNow",
     "slug": "nearbynow-customer",
     "scheme": "nearbynow",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "android": {
       "package": "store.nearbynow.customer",
+      "versionCode": 2,
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundColor": "#e7f0e1"
